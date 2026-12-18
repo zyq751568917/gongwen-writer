@@ -2,7 +2,7 @@
 .SYNOPSIS
   抽取 Word / Excel / PPT / PDF 材料文字。
 .DESCRIPTION
-  docx / doc / pdf  -> Word COM；xlsx -> Excel COM；pptx -> PowerPoint COM。
+  docx -> Node 直读 OOXML（不调用 Word）；doc / pdf -> Word COM；xlsx -> Excel COM；pptx -> PowerPoint COM。
   PDF 走 Word 重排，无文本层时明确提示"疑似扫描件，需 OCR"，不猜测内容。
 .PARAMETER Path
   材料文件路径。
@@ -36,7 +36,18 @@ function Add-Item {
 }
 
 switch ($ext) {
-  { $_ -in @('.docx', '.doc', '.pdf') } {
+  '.docx' {
+    # 纯 Node 直读 OOXML，不调用 Word COM
+    $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+    if (-not $nodeCmd) { Write-Error "缺少 Node.js，无法抽取 docx"; exit 4 }
+    $nargs = @((Join-Path $PSScriptRoot 'extract-docx.mjs'), '--path', $full)
+    if ($OutFile) { $nargs += @('--out', $OutFile) }
+    if ($JsonPath) { $nargs += @('--json', $JsonPath) }
+    & node @nargs
+    exit $LASTEXITCODE
+  }
+
+  { $_ -in @('.doc', '.pdf') } {
     $word = $null; $doc = $null
     try {
       $word = New-Object -ComObject Word.Application

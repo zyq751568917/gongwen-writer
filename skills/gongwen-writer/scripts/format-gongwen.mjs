@@ -1,121 +1,20 @@
 #!/usr/bin/env node
 /**
- * ooxml-format.mjs — 无 Word 环境兜底引擎（Engine B）
+ * format-gongwen.mjs — 公文排版主引擎（纯 Node 直写 OOXML，不调用 Word COM）
  *
  * 用 spec.json 生成符合 GB/T 9704-2012 版式的 docx：
  *   页面 A4、边距 37/35/28/26mm、文档网格每页 22 行每行 28 字、
  *   中文槽方正 GBK 四款、西文槽 Times New Roman、字号/行距/缩进/对齐、
  *   红色分隔线、版记分隔线、奇偶页页码（宋体 4 号一字线）。
- *
- * 只用 Node 内置模块（fs + zlib），无第三方依赖、无网络访问。
- * 网格参数按 Word 自身写出的基准值标定（docGrid linesAndChars）；
- * 若正文并非 3 号字或版心被改动，网格需在 Word 中复核。
+ * 全程只用 Node 内置模块（fs + zlib + child_process），不启动 Word、不依赖第三方包。
  *
  * 用法：
- *   node ooxml-format.mjs --spec spec.json --out 输出.docx [--report 报告.json]
+ *   node format-gongwen.mjs --spec spec.json --out 输出.docx [--report 报告.json] [--strict-font]
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
-import { inflateRawSync, deflateRawSync } from 'node:zlib';
-
-/* ---------------- 最小 ZIP 读写 ---------------- */
-
-const CRC_TABLE = (() => {
-  const t = new Int32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    t[n] = c;
-  }
-  return t;
-})();
-
-function crc32(buf) {
-  let c = -1;
-  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ -1) >>> 0;
-}
-
-function readZip(buf) {
-  let eocd = -1;
-  const min = Math.max(0, buf.length - 66000);
-  for (let i = buf.length - 22; i >= min; i--) {
-    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
-  }
-  if (eocd < 0) throw new Error('不是有效的 zip（docx）文件');
-  const count = buf.readUInt16LE(eocd + 10);
-  let off = buf.readUInt32LE(eocd + 16);
-  const entries = new Map();
-  for (let n = 0; n < count; n++) {
-    if (buf.readUInt32LE(off) !== 0x02014b50) break;
-    const method = buf.readUInt16LE(off + 10);
-    const compSize = buf.readUInt32LE(off + 20);
-    const nameLen = buf.readUInt16LE(off + 28);
-    const extraLen = buf.readUInt16LE(off + 30);
-    const commentLen = buf.readUInt16LE(off + 32);
-    const localOff = buf.readUInt32LE(off + 42);
-    const name = buf.toString('utf8', off + 46, off + 46 + nameLen);
-    const lNameLen = buf.readUInt16LE(localOff + 26);
-    const lExtraLen = buf.readUInt16LE(localOff + 28);
-    const dataStart = localOff + 30 + lNameLen + lExtraLen;
-    const raw = buf.subarray(dataStart, dataStart + compSize);
-    entries.set(name, method === 0 ? Buffer.from(raw) : inflateRawSync(raw));
-    off += 46 + nameLen + extraLen + commentLen;
-  }
-  return entries;
-}
-
-function writeZip(entries) {
-  const locals = [];
-  const centrals = [];
-  let offset = 0;
-  for (const [name, data] of entries) {
-    const nameBuf = Buffer.from(name, 'utf8');
-    const deflated = deflateRawSync(data, { level: 9 });
-    const useDeflate = deflated.length < data.length;
-    const body = useDeflate ? deflated : data;
-    const method = useDeflate ? 8 : 0;
-    const crc = crc32(data);
-    const lh = Buffer.alloc(30);
-    lh.writeUInt32LE(0x04034b50, 0);
-    lh.writeUInt16LE(20, 4);
-    lh.writeUInt16LE(0x0800, 6);
-    lh.writeUInt16LE(method, 8);
-    lh.writeUInt16LE(0, 10);
-    lh.writeUInt16LE(0x21, 12);
-    lh.writeUInt32LE(crc, 14);
-    lh.writeUInt32LE(body.length, 18);
-    lh.writeUInt32LE(data.length, 22);
-    lh.writeUInt16LE(nameBuf.length, 26);
-    locals.push(lh, nameBuf, body);
-    const ch = Buffer.alloc(46);
-    ch.writeUInt32LE(0x02014b50, 0);
-    ch.writeUInt16LE(20, 4);
-    ch.writeUInt16LE(20, 6);
-    ch.writeUInt16LE(0x0800, 8);
-    ch.writeUInt16LE(method, 10);
-    ch.writeUInt16LE(0, 12);
-    ch.writeUInt16LE(0x21, 14);
-    ch.writeUInt32LE(crc, 16);
-    ch.writeUInt32LE(body.length, 20);
-    ch.writeUInt32LE(data.length, 24);
-    ch.writeUInt16LE(nameBuf.length, 28);
-    ch.writeUInt32LE(0, 38);
-    ch.writeUInt32LE(offset, 42);
-    centrals.push(ch, nameBuf);
-    offset += 30 + nameBuf.length + body.length;
-  }
-  const centralBuf = Buffer.concat(centrals);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(entries.size, 8);
-  eocd.writeUInt16LE(entries.size, 10);
-  eocd.writeUInt32LE(centralBuf.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  return Buffer.concat([...locals, centralBuf, eocd]);
-}
-
-/* ---------------- 角色默认值（与 Engine A 保持一致） ---------------- */
+import { execFileSync } from 'node:child_process';
+import { writeZip, escXml } from './ooxml-lib.mjs';
 
 const FONT_TITLE = '方正小标宋_GBK';
 const FONT_H1 = '方正黑体_GBK';
@@ -148,15 +47,39 @@ const DEFAULTS = {
 
 const ALIGN = { left: 'left', center: 'center', right: 'right', both: 'both', justify: 'both' };
 
-/* ---------------- 单位换算与常量 ---------------- */
-
 const mm2twip = (mm) => Math.round((mm / 25.4) * 1440);
 const A4_W = 11907;
 const A4_H = 16839;
-const REF_CHAR_SPACE = -834; // Word 对 3号字/每行28字 写出的字符网格值
+const REF_CHAR_SPACE = -834; // 3 号字、每行 28 字的字符网格基准值
 
-function esc(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+/* ---------------- 字体可用性（只警告，不替代） ---------------- */
+
+function registryFontTexts() {
+  if (process.platform !== 'win32') return null;
+  const keys = [
+    'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts',
+    'HKCU\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts',
+  ];
+  let buf = null;
+  for (const k of keys) {
+    try {
+      const b = execFileSync('reg', ['query', k], { encoding: 'buffer', stdio: ['ignore', 'pipe', 'ignore'] });
+      buf = buf ? Buffer.concat([buf, b]) : b;
+    } catch (e) { /* 键不存在或系统无 reg，忽略 */ }
+  }
+  if (!buf) return null;
+  // 控制台代码页因会话而异：UTF-8 与 GBK 两种解码都试，命中任一即算已安装
+  const texts = [buf.toString('utf8')];
+  try { texts.push(new TextDecoder('gbk').decode(buf)); } catch (e) { /* 无 gbk 解码器时只用 utf8 */ }
+  return texts;
+}
+
+function checkFonts() {
+  const names = [FONT_TITLE, FONT_H1, FONT_H2, FONT_BODY, FONT_WEST, FONT_PAGE];
+  const texts = registryFontTexts();
+  if (texts === null) return { checked: false, missing: [] };
+  const missing = names.filter((n) => !texts.some((t) => t.includes(n)));
+  return { checked: true, missing };
 }
 
 /* ---------------- XML 构造 ---------------- */
@@ -172,7 +95,7 @@ function runXml(text, { font, size, color }) {
   let body = '';
   parts.forEach((seg, i) => {
     if (i > 0) body += '<w:r>' + rPr + '<w:br/></w:r>';
-    if (seg.length > 0) body += '<w:r>' + rPr + '<w:t xml:space="preserve">' + esc(seg) + '</w:t></w:r>';
+    if (seg.length > 0) body += '<w:r>' + rPr + '<w:t xml:space="preserve">' + escXml(seg) + '</w:t></w:r>';
   });
   return body || '<w:r>' + rPr + '<w:t xml:space="preserve"></w:t></w:r>';
 }
@@ -221,6 +144,7 @@ function parseArgs(argv) {
     if (a === '--spec') out.spec = argv[++i];
     else if (a === '--out') out.out = argv[++i];
     else if (a === '--report') out.report = argv[++i];
+    else if (a === '--strict-font') out.strictFont = true;
   }
   return out;
 }
@@ -228,7 +152,7 @@ function parseArgs(argv) {
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.spec || !args.out) {
-    console.error('用法: node ooxml-format.mjs --spec spec.json --out 输出.docx [--report 报告.json]');
+    console.error('用法: node format-gongwen.mjs --spec spec.json --out 输出.docx [--report 报告.json] [--strict-font]');
     process.exit(2);
   }
 
@@ -376,10 +300,20 @@ function main() {
   entries.set('word/footer2.xml', Buffer.from(footerXml('left', 'left'), 'utf8'));
   entries.set('word/_rels/document.xml.rels', Buffer.from(docRels, 'utf8'));
 
+  const fontInfo = checkFonts();
+  if (fontInfo.checked && fontInfo.missing.length) {
+    if (args.strictFont) {
+      console.error('缺少字体（--strict-font）: ' + fontInfo.missing.join('、'));
+      process.exit(3);
+    }
+    console.error('[WARN] 未能确认已安装字体（仍按标准字体名写入，不做替代）: ' + fontInfo.missing.join('、'));
+  }
+
   writeFileSync(args.out, writeZip(entries));
 
   const report = {
-    engine: 'B(ooxml-node)',
+    engine: 'node-ooxml',
+    wordCom: false,
     output: args.out,
     page: {
       size: 'A4',
@@ -388,10 +322,11 @@ function main() {
       docGrid: { type: 'linesAndChars', linePitch, charSpace },
     },
     fonts: { title: FONT_TITLE, h1: FONT_H1, h2: FONT_H2, body: FONT_BODY, western: FONT_WEST, pageNumber: FONT_PAGE },
+    fontCheck: fontInfo,
     blocks: blocks.map((b, i) => ({ index: i, role: b.role })),
-    needsWord: [
-      '字符网格按 3 号字标定；若正文改用其他字号，需在 Word 中用 verify-gongwen.ps1 复核',
-      '印章、附注分隔等手工要素需按单位要求补',
+    notes: [
+      '纯 OOXML 生成，未调用 Word；字符网格按 3 号字（每行 28 字）标定',
+      '印章、附注等手工要素需按本单位要求补',
     ],
   };
   if (args.report) writeFileSync(args.report, JSON.stringify(report, null, 2), 'utf8');

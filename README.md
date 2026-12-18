@@ -4,9 +4,9 @@
 
 ## 能做什么
 
-- **读**：提取 Word / Excel / PPT / PDF 材料文字（PDF 走 Word 重排，无文本层时明确提示）
+- **读**：提取 Word / Excel / PPT / PDF 材料文字（docx 走纯 Node 直读 OOXML；PDF 与 .doc 走 Word 重排，无文本层时明确提示）
 - **写**：按 15 种法定文种的结构模板起草正文，层次序数与字体对应国标，语言书面庄重
-- **排**：Word 成品全套版式——版心 37/35/28/26mm、每页 22 行每行 28 字、红色分隔线、发文字号、签发人、标题、主送机关、附件说明、成文日期、版记、页码"一 N 一"
+- **排**：Word 成品全套版式——版心 37/35/28/26mm、每页 22 行每行 28 字、红色分隔线、发文字号、签发人、标题、主送机关、附件说明、成文日期、版记、页码"一 N 一"；**纯 Node 直写 OOXML，不调用 Word COM**
 - **校**：逐段输出字体/字号/缩进/行距/页面/页码/标点合规报告，FAIL 清零才交付
 - **依据**：结构存疑时检索官媒与政府官网范例，并给出可点链接；查不到就如实说明，不编造条款号
 
@@ -38,8 +38,8 @@
 
 | 能力 | 用途 | 缺失时 |
 |---|---|---|
-| Microsoft Word（COM） | 主排版引擎、校验、导出 PDF | 自动降级 Node 兜底引擎，版式与页码一致，字符网格按 3 号字标定、需在 Word 中复核 |
-| Node.js 18+ | 兜底引擎、标点校验 | 兜底不可用，只交付纯文本与版式参数 |
+| Node.js 18+ | **排版、标点规范化、校验、docx 文本抽取**（纯 OOXML，不调用 Word） | 不可用则只交付纯文本与版式参数 |
+| Microsoft Word（COM，可选） | 仅 PDF 导出、.doc/.pdf 文字抽取 | 不影响 docx 交付；未导出 PDF 时在说明里注明 |
 | 四款方正 GBK 字体 | 中文版式 | 报告缺失字体，交用户决定 |
 
 不需要 Python、LibreOffice 或任何 npm 第三方包。
@@ -54,9 +54,9 @@
 命令行直接用（以 PowerShell 为例）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File skills/gongwen-writer/scripts/format-gongwen.ps1 -SpecPath spec.json -OutputPath 请示.docx
-powershell -ExecutionPolicy Bypass -File skills/gongwen-writer/scripts/verify-gongwen.ps1 -Path 请示.docx -JsonPath 校验.json
-node skills/gongwen-writer/scripts/ooxml-format.mjs --spec spec.json --out 请示.docx
+node skills/gongwen-writer/scripts/format-gongwen.mjs --spec spec.json --out 请示.docx --report 排版报告.json
+node skills/gongwen-writer/scripts/normalize-punctuation.mjs --path 请示.docx --in-place --report 标点修改.txt
+node skills/gongwen-writer/scripts/verify-gongwen.mjs --path 请示.docx --json 校验.json
 ```
 
 ## 目录结构
@@ -65,7 +65,7 @@ node skills/gongwen-writer/scripts/ooxml-format.mjs --spec spec.json --out 请�
 skills/gongwen-writer/
 ├─ SKILL.md                 # 执行规则
 ├─ references/              # 国标条款、字体矩阵、15 文种、语言规范、依据策略、spec 契约
-├─ scripts/                 # 抽取/排版/校验/标点/PDF/兜底引擎
+├─ scripts/                 # 抽取/排版/校验/标点/PDF（排版·标点·校验为纯 Node，不依赖 Word）
 └─ examples/spec-sample.json
 ```
 

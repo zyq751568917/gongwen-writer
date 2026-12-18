@@ -1,5 +1,7 @@
 # 评测报告：gongwen-writer 第一轮（producer vs baseline）
 
+> 注（2026-12-18）：本轮评测之后，排版 / 标点 / 校验已全部改为纯 Node 直写直读 OOXML（`format-gongwen.mjs`、`normalize-punctuation.mjs`、`verify-gongwen.mjs`），**不再调用 Word COM**；下文提到的 `verify-gongwen.ps1` 是当时的工具名，校验项一致。文中关于 Word COM 并发的注意点随之失效。
+
 - 任务：用同一份材料（`eval-material.txt`，城市供水管网更新改造项目，8600 万元，上行文请示）生成规范公文 Word
 - 日期：2026-11-25
 - 评分工具：本技能自带的 `verify-gongwen.ps1`（逐段比对 GB/T 9704-2012 的字体、字号、缩进、行距、页面、网格、页码、标点）
